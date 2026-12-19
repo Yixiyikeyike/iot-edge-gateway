@@ -1,0 +1,37 @@
+{
+  "_说明": "服务器配置文件，所有字段都有中文说明，改完重启服务即可生效",
+
+  "http": {
+    "host": "0.0.0.0",
+    "port": 8000,
+    "_说明": "HTTP 监听地址。0.0.0.0 表示所有网卡，Win11 上的 Qt 通过 localhost:8000 访问"
+  },
+
+  "mqtt": {
+    "host": "127.0.0.1",
+    "port": 1883,
+    "client_id": "server-gw-01",
+    "username": "",
+    "password": "",
+    "keepalive": 30,
+    "topics": {
+      "telemetry": "gw/telemetry",
+      "alarm": "gw/alarm",
+      "ack": "gw/ack",
+      "command": "cmd/actuator"
+    },
+    "_说明": "订阅前三个主题接收网关数据；向 command 主题下发控制指令"
+  },
+
+  "storage": {
+    "db_path": "data/server.db",
+    "telemetry_max_rows": 5000,
+    "event_max_rows": 1000,
+    "_说明": "轻量存储：遥测保留最近 5000 条，告警/指令各保留 1000 条"
+  },
+
+  "gateway": {
+    "offline_seconds": 15,
+    "_说明": "超过这么多秒没收到网关任何消息，就认为网关离线"
+  }
+}

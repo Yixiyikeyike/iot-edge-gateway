@@ -1,0 +1,14 @@
+# 驱动学习用的内核配置片段（vexpress-a9）
+# EXPERT 是 GPIO_SYSFS 的前置条件（6.x 起该选项被 if EXPERT 保护）
+CONFIG_EXPERT=y
+# 传统 sysfs 点灯接口：/sys/class/gpio/
+CONFIG_GPIO_SYSFS=y
+# 模块支持（写 .ko 驱动必需）
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+# I2C 控制器 + 用户态 i2c-dev
+CONFIG_I2C=y
+CONFIG_I2C_VERSATILE=y
+CONFIG_I2C_CHARDEV=y
+# GPIO 控制器（vexpress 的 PL061）
+CONFIG_GPIO_PL061=y

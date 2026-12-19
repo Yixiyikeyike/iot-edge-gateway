@@ -1,0 +1,4 @@
+# 服务器唯一的外部依赖
+# paho-mqtt 2.x 使用新的回调 API（CallbackAPIVersion.VERSION2）
+# Ubuntu 上也可以直接 apt install python3-paho-mqtt（版本 2.1.0）
+paho-mqtt>=2.0

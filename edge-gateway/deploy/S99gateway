@@ -1,0 +1,69 @@
+#!/bin/sh
+#
+# S99gateway —— 网关开机自启脚本（Buildroot 的 busybox init 会执行 /etc/init.d/S*）
+#
+# 用法：
+#   /etc/init.d/S99gateway start|stop|restart
+#
+# 说明：用 start-stop-daemon 管理后台进程并记录 PID。
+#       注意 PID 文件可能因重启而指向被复用的 PID，
+#       所以判断"是否在运行"时额外校验 /proc/<pid>/comm 是否为 gateway。
+
+DAEMON=/usr/bin/gateway
+PIDFILE=/var/run/gateway.pid
+CONF=/etc/gateway.conf
+
+# 判断网关是否真的在运行（防止 PID 复用导致误判）
+is_running() {
+    [ -f "$PIDFILE" ] || return 1
+    pid=$(cat "$PIDFILE" 2>/dev/null)
+    [ -n "$pid" ] || return 1
+    [ -r "/proc/$pid/comm" ] || return 1
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "gateway" ]
+}
+
+case "$1" in
+    start)
+        printf "Starting edge gateway: "
+        mkdir -p /var/run /var/log /data
+
+        if is_running; then
+            echo "already running (pid $(cat "$PIDFILE"))"
+            exit 0
+        fi
+
+        # 清理掉过期的 PID 文件
+        rm -f "$PIDFILE"
+
+        start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON" -- -c "$CONF"
+        # start-stop-daemon 加 -b 时返回码不可靠，用进程是否存活来判断
+        sleep 1
+        if is_running; then
+            echo "OK (pid $(cat "$PIDFILE"))"
+        else
+            echo "FAILED"
+        fi
+        ;;
+    stop)
+        printf "Stopping edge gateway: "
+        if ! is_running; then
+            echo "not running"
+            rm -f "$PIDFILE"
+            exit 0
+        fi
+        start-stop-daemon -K -q -p "$PIDFILE" -R TERM/10/KILL/5
+        rm -f "$PIDFILE"
+        echo "OK"
+        ;;
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+    *)
+        echo "用法: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac
+
+exit 0

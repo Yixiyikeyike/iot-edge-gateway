@@ -1,0 +1,22 @@
+# ===== 构建产物 =====
+qt-upper/build/
+stm32-sensor/build/
+edge-gateway/build/
+**/__pycache__/
+*.pyc
+*.pyo
+*.zip
+
+# ===== 运行时数据 =====
+mqtt-http-server/data/
+*.log
+*.db
+*.db-wal
+*.db-shm
+
+# ===== 编辑器 / 系统 =====
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
