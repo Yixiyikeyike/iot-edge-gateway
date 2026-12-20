@@ -51,6 +51,7 @@
 - 上电复位期间 PB6/PB7 处于浮空输入，屏幕会经历"先没电、再上电"，某些 OLED 模块
   可能初始化失败或花屏；
 - 屏幕地线走 GPIO，纹波会直接影响 I2C 波形。
+- 当前这样接只是因为面包板结构限制，整个节点的电路较为轻量所以没用PCB打板
 
 **建议**：把 OLED 的 GND 接到开发板 GND，VCC 接到 3.3V；PB6/PB7 空出来。
 固件里 `OLED_POWER_FROM_GPIO` 保持 1 也没有副作用（这两个脚只是空输出），
@@ -121,7 +122,7 @@ T(℃)  = 1/T - 273.15 + TEMP_OFFSET_C
 
 前置：STM32CubeCLT（`cmake`、`ninja`、`arm-none-eabi-gcc`、`STM32_Programmer_CLI`）已在 PATH。
 
-> `CMakeLists.txt` 顶部的 `FW_PACK` 默认指向本机的 STM32CubeF1 HAL 包（`E:/stm32/Repository/STM32Cube_FW_F1_V1.8.0`），
+> `CMakeLists.txt` 顶部的 `FW_PACK` 默认指向本机的 STM32CubeF1 HAL 包（我使用的路径是`E:/stm32/Repository/STM32Cube_FW_F1_V1.8.0`），
 > 换机器时请修改这一行，或配置时传 `-DFW_PACK=你的路径`。
 
 ```powershell

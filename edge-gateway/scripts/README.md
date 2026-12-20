@@ -19,6 +19,9 @@
 | `run-e2e-test.sh` | 启动 QEMU，自动登录并执行 `gw_test.sh`，导出完整测试日志 | 部署后做端到端回归 |
 | `test-upload.sh` | 专门验证"上传服务器"路径：订阅 `gw/telemetry`，看网关是否把设备数据转发出去 | 验证上行转发 |
 | `verify-runtime.sh` | 启动 QEMU，验证开机自启、重复启动、数据落盘、优雅退出 | 验证初始化脚本和生命周期 |
+| `run-demo.sh` | 启动 a9 网关 + 3 个模拟设备（状态服务 8080 映射到宿主 18080） | 演示 / Qt 联调 |
+| `run-demo-a15.sh` | 启动 a15 网关 + 3 个模拟设备（常驻） | 板级移植验证，见 `docs/board-porting.md` |
+| `prepare-a15-images.sh` | 从 a9 镜像 + 内核 DTB 生成 `~/buildroot-lab/vexpress-a15/images` | 首次做 a15 移植或重建镜像后 |
 
 典型顺序：
 

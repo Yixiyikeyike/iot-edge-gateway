@@ -5,7 +5,8 @@
 # 做三件事：
 #   1. 启动 QEMU 里的 ARM Linux 网关（镜像已含多设备版程序，开机自启）
 #   2. 在虚拟机里启动 3 个模拟设备：stm32-01（常温）、stm32-02（高温）、esp32-03（低温）
-#   3. 常驻运行（默认 24 小时），Ctrl+C 可提前结束
+#   3. 把网关 8080 状态服务映射到宿主机 18080：curl http://127.0.0.1:18080/
+#   4. 常驻运行（默认 24 小时），Ctrl+C 可提前结束
 #
 # 前提：
 #   - 宿主机 mosquitto 已在 0.0.0.0:1883 监听（见 mqtt-http-server/deploy/mosquitto-lan.conf）
@@ -43,7 +44,7 @@ echo "启动网关（日志：$LOG），Ctrl+C 可结束"
   -kernel "$IMG/zImage" -dtb "$IMG/vexpress-v2p-ca9.dtb" \
   -drive file="$IMG/rootfs.ext2",if=sd,format=raw \
   -append "console=ttyAMA0,115200 rootwait root=/dev/mmcblk0 rw" \
-  -net nic,model=lan9118 -net user \
+  -net nic,model=lan9118 -net user,hostfwd=tcp::18080-:8080 \
   -nographic -no-reboot > "$LOG" 2>&1
 
 echo "QEMU 退出码=$?"

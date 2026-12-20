@@ -60,14 +60,15 @@
 
 **边缘网关**
 
-- 固定 6 个工作线程：主线程 + 存储/采集/告警/状态服务/MQTT 五个工作线程；线程间通过环形队列和加锁的共享状态通信
+- 多线程模型：主线程 + 5 个模块线程（存储/采集/告警/状态服务/MQTT）+ 状态服务 2 个固定 worker 线程（epoll + 线程池）
 - 设备注册表：最多 256 个 MQTT 设备（`GW_MAX_DEVICES`），每台设备独立保存最新温湿度、在线状态、告警冷却时间
 - 每设备阈值覆盖：配置 `device.<设备名>.temp_max / humi_max`
 - 采集队列：256 槽环形缓冲区（互斥锁 + 条件变量），满时丢弃最旧数据
 - 存储：SQLite WAL + 预处理语句 + 每 10 条批量提交；24 小时 / 5000 条滚动窗口；`(device, ts)` 复合索引
 - 告警：温度/湿度越限触发，按设备独立冷却（默认 30 秒），通过 `gw/alarm` 上报并驱动蜂鸣器
 - 配置热加载：`SIGHUP` 重新解析配置并原子替换（已打开资源如数据库路径需重启）
-- 内置状态服务：TCP 8080 返回 JSON（网关版本、MQTT 状态、设备数组、执行器状态、队列、心跳、`rx_total`、`queue_drops`、`rss_kb`）
+- 内置状态服务（TCP 8080，HTTP 返回 JSON）：epoll Reactor + 2 个固定 worker 线程；非阻塞读写、连接状态机、generation 防结果错投、有界任务/结果队列、30 秒空闲回收，最多 64 个并发连接
+- 应用层可移植性：同一网关程序在 QEMU vexpress-a9 / vexpress-a15 上验证，板级差异集中在设备树与配置，应用层零修改
 - 执行器模拟/真实 GPIO：`gpio_mode=0` 写 `/tmp/actuator_state.json`；`gpio_mode=1` 通过 sysfs 控制蜂鸣器/舵机/LED
 
 **服务器**
@@ -103,8 +104,9 @@
 │   ├── include/gw.h
 │   ├── config/gateway.conf
 │   ├── deploy/               开机启动脚本与测试脚本
-│   ├── scripts/              Buildroot/QEMU 构建与运行脚本
+│   ├── scripts/              Buildroot/QEMU 构建与运行脚本（含 a9/a15 启动脚本）
 │   ├── tools/                sensor_sim / cmd_sim 模拟器
+│   ├── tests/                状态服务并发基准与异常场景测试
 │   └── README.md
 ├── mqtt-http-server/         Python MQTT→HTTP 服务器
 │   ├── server/               main/config/state/storage/mqtt_bridge/http_api
@@ -124,6 +126,8 @@
 └── docs/
     ├── multi-device.md       多设备支持设计说明
     ├── stress-test.md        压力测试报告
+    ├── status-service-epoll.md  状态服务 epoll + 线程池改造与并发测试
+    ├── board-porting.md      vexpress-a9 → a15 板级移植验证
     └── screenshots/          界面截图
 ```
 
@@ -192,6 +196,9 @@ pip install -r requirements.txt     # paho-mqtt
 3. QEMU 启动镜像后网关开机自启，默认 `broker_uri = tcp://10.0.2.2:1883`。
 
 > 在真实 ARM Linux 开发板上运行时，把 `config/gateway.conf` 的 `broker_uri` 改成实际 broker 地址，并确保依赖库存在。
+>
+> 演示脚本：`edge-gateway/scripts/host/run-demo.sh`（a9，状态服务 8080 映射到宿主 18080）、
+> `run-demo-a15.sh`（a15，板级移植验证）。
 
 ### 4. 模拟设备（可选）
 
@@ -255,6 +262,19 @@ python stm32-sensor\bridge\bridge_mqtt.py --port COM3
 
 > 压测的“丢弃”发生在网关本地 SQLite 队列；网关的 MQTT 转发路径独立于该队列，因此服务器到达率在全部档位都是 100%。
 
+### 状态服务并发测试（epoll + 线程池）
+
+每个请求新建 TCP 连接，3 秒压测（详见 [docs/status-service-epoll.md](docs/status-service-epoll.md)）：
+
+| 平台 | 并发客户端 | 错误 | QPS | P99 |
+|---|---:|---:|---:|---:|
+| vexpress-a9（1 核 / 512MB） | 16 | 0 | 408.5 | 64.87ms |
+| vexpress-a9（1 核 / 512MB） | 64 | 0 | 449.8 | 167.68ms |
+| vexpress-a15（2 核 / 1GB） | 16 | 0 | 741.5 | 34.30ms |
+| vexpress-a15（2 核 / 1GB） | 64 | 0 | 708.0 | 112.44ms |
+
+旧 `select` 单线程实现在 16 并发时出现超时；新实现 64 并发 0 错误，并支持慢客户端隔离、半包/超大请求处理和 30 秒空闲回收。
+
 ## 七、真实硬件节点说明
 
 - **STM32**：STM32F103C8T6（ST-Link SWD 烧录，64KB Flash）
@@ -272,9 +292,17 @@ python stm32-sensor\bridge\bridge_mqtt.py --port COM3
 - MQTT 回调线程：解析 JSON → 设备注册表 → 入队 → 转发；
 - 存储线程：队列 → SQLite（批量事务）；
 - 告警线程：遍历设备，判断阈值与冷却；
-- 状态服务线程：手写 TCP server，返回 JSON。
+- 状态服务：epoll Reactor 线程 + 2 个固定 worker 线程（线程池），详见下文。
 
 采集队列为 256 槽定长环形缓冲区（`head/tail/count` + 互斥锁 + 条件变量），满时丢弃最旧数据，保证生产者（网络线程）不阻塞。
+
+### 状态服务：epoll + 线程池
+
+- Reactor 独占 socket：非阻塞 `accept4/read/send/close`，处理半包、部分发送（`EPOLLOUT`）和 30 秒空闲回收；
+- 2 个 worker 只负责调用 `status_build_json()` 生成响应，通过有界任务队列（128）/结果队列（256）和 `eventfd` 与 Reactor 通信；
+- 连接带 generation 编号，避免连接关闭、槽位复用后旧结果错发；
+- 最多 64 个并发连接；任务队列满时关闭连接，结果队列满时丢弃并计数；
+- 单客户端/低并发下比原来的 `select` 多一次线程切换开销，收益主要体现在多客户端并发（见压测对比）。
 
 ### 存储
 
@@ -295,6 +323,7 @@ python stm32-sensor\bridge\bridge_mqtt.py --port COM3
 - 无断点续传：网关断网期间的数据只落本地，不会自动补传；
 - 控制执行器属于网关本体（蜂鸣器/舵机），不支持按传感器设备分地址控制；
 - 真实温度节点只有温度，没有湿度：协议要求 `humi` 字段，桥接固定发送 `0.0`；
+- 状态服务是调试/监控接口：只处理完整请求头并返回状态 JSON，不是完整 HTTP 服务；worker 线程暂未纳入心跳监控；
 - 压测数据来自 QEMU TCG 软件模拟，不能直接等同于真实 ARM 板性能。
 
 ## 十、文档索引
@@ -305,3 +334,5 @@ python stm32-sensor\bridge\bridge_mqtt.py --port COM3
 - [stm32-sensor/README.md](stm32-sensor/README.md) — STM32 接线、固件、桥接
 - [docs/multi-device.md](docs/multi-device.md) — 多设备支持设计
 - [docs/stress-test.md](docs/stress-test.md) — 压测方法与结果
+- [docs/status-service-epoll.md](docs/status-service-epoll.md) — 状态服务 epoll + 线程池改造与并发测试
+- [docs/board-porting.md](docs/board-porting.md) — vexpress-a9 → a15 板级移植验证

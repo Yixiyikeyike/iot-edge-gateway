@@ -3,8 +3,10 @@
 > **支持任意多个远端 MQTT 设备**：每个设备独立维护最新值、在线状态、告警冷却与阈值。
 > 多设备设计细节见 [../docs/multi-device.md](../docs/multi-device.md)。
 
-> 运行平台：QEMU 模拟的 ARM vexpress-a9 开发板，Buildroot 构建的嵌入式 Linux（内核 6.18.7）
+> 运行平台：QEMU 模拟的 ARM vexpress-a9 开发板（并验证 vexpress-a15），Buildroot 构建的嵌入式 Linux（内核 6.18.7）
 > 开发语言：C（C11）+ POSIX 线程 + SQLite3 + paho.mqtt.c + cJSON
+>
+> 板级移植见 [../docs/board-porting.md](../docs/board-porting.md)，状态服务并发设计见 [../docs/status-service-epoll.md](../docs/status-service-epoll.md)。
 
 ---
 
@@ -68,13 +70,13 @@
 |---|---|---|
 | 文件 I/O | 日志文件追加写、模拟传感器输入文件读取、GPIO sysfs 读写 | `log.c` `collector.c` `actuator.c` |
 | 串口编程 | `collector.c` 预留了读取串口数据的接口（用读文件模拟，换成 `termios` + `read` 即可） | `collector.c` |
-| 多线程 pthread | 5 个工作线程：存储/采集/告警/状态服务/MQTT 连接守护 | 各模块 |
-| 线程同步 | 环形队列 + 互斥锁 + 条件变量（生产者-消费者） | `queue.c` |
+| 多线程 pthread | 5 个模块线程（存储/采集/告警/状态服务/MQTT）+ 状态服务 2 个固定 worker 线程 | 各模块、`status_srv.c` |
+| 线程同步 | 环形队列 + 互斥锁 + 条件变量（生产者-消费者）；任务/结果队列 + eventfd | `queue.c`、`status_srv.c` |
 | 进程/信号处理 | `SIGINT`/`SIGTERM` 优雅退出、`SIGHUP` 热加载、忽略 `SIGPIPE` | `main.c` |
 | 时间函数 | `clock_gettime` 毫秒级日志时间戳、`time()` 数据时间戳、冷却计时 | `log.c` `alarm.c` |
 | 内存管理 | 动态分配 JSON 后统一释放、结构体值传递避免悬垂指针 | `mqtt_client.c` |
 | 文件系统操作 | 递归创建目录（mkdir -p）、文件权限、WAL 日志文件 | `storage.c` |
-| Socket 编程 | 手写 TCP 服务：socket/bind/listen/select/accept/send | `status_srv.c` |
+| Socket 编程 | 手写 TCP 服务：epoll + 非阻塞 socket + 固定线程池（Reactor + worker）、eventfd、`MSG_NOSIGNAL` | `status_srv.c` |
 | MQTT 协议 | 订阅/发布、QoS 0/1、遗嘱会话（cleansession=0）、断线重连 | `mqtt_client.c` |
 | paho.mqtt.c | 同步 API + 回调模型，注意回调线程里不能 `waitForCompletion` | `mqtt_client.c` |
 | JSON 解析 | cJSON 解析/组装消息，字段校验与容错 | 多处 |
@@ -97,13 +99,14 @@ edge-gateway/
 │   ├── main.c               主线程：初始化、信号处理、生命周期管理
 │   ├── config.c             配置文件解析 + 热加载
 │   ├── log.c                分级日志（带毫秒时间戳）+ 心跳实现
-│   ├── queue.c              采集数据环形队列 + 最新值快照
+│   ├── device.c             设备注册表（每设备最新值/在线/告警冷却）
+│   ├── queue.c              采集数据环形队列
 │   ├── storage.c            SQLite 存储（批量事务 + 滚动窗口）
 │   ├── collector.c          本地采集线程（模拟串口传感器）
 │   ├── alarm.c              阈值告警 + 线程看门狗
 │   ├── actuator.c           GPIO 执行器（sysfs / 模拟两种模式）
 │   ├── mqtt_client.c        MQTT 连接、订阅、JSON 分发
-│   └── status_srv.c         TCP 状态服务（HTTP JSON）
+│   └── status_srv.c         TCP 状态服务（epoll + 线程池，HTTP JSON）
 ├── tools/
 │   ├── sensor_sim.c         模拟 STM32/ESP32 上报温湿度
 │   └── cmd_sim.c            模拟 Qt 上位机下发控制指令
@@ -112,6 +115,9 @@ edge-gateway/
 ├── deploy/
 │   ├── S99gateway           开机自启脚本（busybox init）
 │   └── gw_test.sh           端到端自动测试脚本（在开发板内运行）
+├── tests/
+│   ├── bench_status.py      状态服务并发基准
+│   └── test_status_epoll.py 慢客户端/超大请求/断连测试
 └── scripts/                 宿主机侧辅助脚本
     ├── README.md            每个脚本的作用与执行顺序
     ├── host/                日常开发：编译 / 部署 / 测试
@@ -298,6 +304,20 @@ SQLite 默认每条 INSERT 都独立提交，每次提交都要 fsync，SD 卡�
 
 每个工作线程每轮循环调用 `hb_mark(id)` 打时间戳；告警线程每 5 秒扫一遍，发现某线程超过 15 秒没更新就打印告警日志。状态服务的 `heartbeat_age` 字段也能直接看到各线程心跳年龄，方便定位卡死。
 
+### 7. 状态服务为什么从 select 改成 epoll + 线程池？
+
+原来的状态服务只有一个线程：`select` 监听、`accept` 后直接生成 JSON、`send`、关闭。客户端一多（或一个客户端只发半个请求），其他连接就只能排队。
+
+现在拆成：
+
+- **Reactor（`status_thread`）**：epoll 监听 listen fd、客户端 fd 和 eventfd，负责 accept/read/write/close；
+  非阻塞读写，处理半包和部分发送（`EPOLLOUT`），空闲连接 30 秒回收；
+- **worker 线程池（2 个）**：只负责调用 `status_build_json()` 生成 HTTP 响应，通过有界任务/结果队列和 eventfd 与 Reactor 通信。
+
+worker 不直接碰 socket，避免“连接已关闭、fd 被复用后 worker 还去 send”的竞态；每个连接有 generation 编号，旧结果会被丢弃。
+详细设计、改造前后的压测数据、a9/a15 并发验证和异常场景测试见
+[../docs/status-service-epoll.md](../docs/status-service-epoll.md)。
+
 ---
 
 ## 七、踩坑记录
@@ -340,7 +360,7 @@ A：TLS 加密、设备认证、断点续传（本地缓存未发送成功的数
 - 舵机用 GPIO 只能模拟"开/关"，真实舵机需要 PWM（可从 pwm sysfs 或 wiringPi 扩展）。
 - 本地采集用读文件模拟，未接真实串口（代码结构已预留）。
 - 没有 TLS/认证，仅用于学习演示。
-- 状态服务是单连接串行处理，高并发需要改成 epoll + 线程池。
+- 状态服务已使用 epoll + 固定线程池，最多 64 个并发连接；并发测试与设计说明见 [../docs/status-service-epoll.md](../docs/status-service-epoll.md)。
 
 ---
 
@@ -348,7 +368,7 @@ A：TLS 加密、设备认证、断点续传（本地缓存未发送成功的数
 
 | 项 | 版本 |
 |---|---|
-| 目标板 | QEMU vexpress-a9（Cortex-A9，512 MB RAM） |
+| 目标板 | QEMU vexpress-a9（Cortex-A9，512 MB RAM）；另验证 vexpress-a15（Cortex-A15，1 GB） |
 | 内核 | Linux 6.18.7 |
 | 根文件系统 | Buildroot 2026.08.2（glibc 2.44） |
 | 交叉工具链 | arm-buildroot-linux-gnueabihf-gcc 15.3.0 |

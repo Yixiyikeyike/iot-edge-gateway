@@ -18,9 +18,10 @@
 #include "gw.h"
 #include <MQTTClient.h>
 #include <cjson/cJSON.h>
+#include <stdatomic.h>
 
 static MQTTClient      g_client    = NULL;
-static volatile int    g_connected = 0;
+static atomic_int      g_connected = 0;   /* 状态服务线程池会并发读取 */
 static volatile int    g_mqtt_running = 0;
 static pthread_t       g_tid;
 static pthread_mutex_t g_client_lock = PTHREAD_MUTEX_INITIALIZER;

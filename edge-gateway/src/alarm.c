@@ -11,17 +11,18 @@
  */
 #include "gw.h"
 #include <cjson/cJSON.h>
+#include <stdatomic.h>
 
 static pthread_t    g_tid;
 static volatile int g_alarm_running = 0;
-static int          g_alarm_total   = 0;   /* 累计告警次数（所有设备合计） */
+static atomic_int   g_alarm_total   = 0;   /* 累计告警次数（所有设备合计，状态服务多线程读） */
 static time_t       g_buzzer_off    = 0;   /* 0 表示蜂鸣器没在响 */
 
 #define HB_TIMEOUT 15   /* 心跳超过 15 秒没更新就认为线程卡住 */
 
 int alarm_count(void)
 {
-    return g_alarm_total;
+    return atomic_load_explicit(&g_alarm_total, memory_order_relaxed);
 }
 
 /* 触发一次告警：蜂鸣器 + MQTT 上报（payload 里带设备名） */
@@ -63,7 +64,7 @@ static void trigger_alarm(const char *type, const gw_device_t *dev,
     /* 3) 记录“该设备刚告警”，用于它自己的冷却判断 */
     device_mark_alarm(dev->id);
 
-    g_alarm_total++;
+    atomic_fetch_add_explicit(&g_alarm_total, 1, memory_order_relaxed);
 }
 
 /* 遍历所有设备，逐个判断阈值 */
@@ -155,13 +156,14 @@ static void *alarm_thread(void *arg)
         usleep(500 * 1000);     /* 500ms 一轮 */
     }
 
-    LOGI("告警线程退出（累计告警 %d 次）", g_alarm_total);
+    LOGI("告警线程退出（累计告警 %d 次）",
+         atomic_load_explicit(&g_alarm_total, memory_order_relaxed));
     return NULL;
 }
 
 int alarm_start(void)
 {
-    g_alarm_total   = 0;
+    atomic_store_explicit(&g_alarm_total, 0, memory_order_relaxed);
     g_buzzer_off    = 0;
     g_alarm_running = 1;
 
