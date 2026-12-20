@@ -336,3 +336,9 @@ python stm32-sensor\bridge\bridge_mqtt.py --port COM3
 - [docs/stress-test.md](docs/stress-test.md) — 压测方法与结果
 - [docs/status-service-epoll.md](docs/status-service-epoll.md) — 状态服务 epoll + 线程池改造与并发测试
 - [docs/board-porting.md](docs/board-porting.md) — vexpress-a9 → a15 板级移植验证
+
+---
+
+## 十一、License
+
+本项目原创代码采用 [MIT License](LICENSE)。第三方组件、STM32CubeF1 文件版权及完整依赖许可证说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
